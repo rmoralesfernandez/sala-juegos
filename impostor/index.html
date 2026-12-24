@@ -467,7 +467,8 @@ async function setCfg(patch) {
 /* ================= vistas ================= */
 function render() {
   if (!S.ready) return;
-  if (S.offline) return view(`<div class="hero">${MASK_SVG}<div class="logo"><small>EL</small>IMPOSTOR</div><p class="muted">No hay conexión con el servidor de partidas. Revisa internet y recarga.</p></div>`);
+  if (L) return renderLocal();
+  if (S.offline) return view(`<div class="hero">${MASK_SVG}<div class="logo"><small>EL</small>IMPOSTOR</div><p class="muted">No hay conexión con el servidor de partidas, pero podéis jugar con un solo móvil.</p></div>${localCardHTML()}`);
   if (!S.code) return renderHome();
   if (!S.g) return view(`<div class="hero"><div class="logo"><small>EL</small>IMPOSTOR</div><p class="muted">Entrando en la partida…</p></div>`);
   if (S.g.status !== "play") SalaTurno.limpiar();
@@ -496,25 +497,32 @@ function tick() {
     const left = Math.max(0, Math.ceil((+el.dataset.until - sNow()) / 1000));
     el.textContent = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
   });
-  if (g && g.until && isHost() && sNow() >= g.until) drive();
+  if (!L && g && g.until && isHost() && sNow() >= g.until) drive();
 }
 function rulesHTML() {
   return `<details class="card"><summary>Cómo se juega</summary><div class="how">
-    <p>De 3 a ${MAX_PLAYERS} jugadores, cada uno con su móvil. Todos reciben la <b>misma palabra secreta</b> menos el <b>impostor</b>, que no la sabe (como mucho, ve la categoría).</p>
+    <p>De 3 a ${MAX_PLAYERS} jugadores, cada uno con su móvil o pasándoos uno solo. Todos reciben la <b>misma palabra secreta</b> menos el <b>impostor</b>, que no la sabe (como mucho, ve la categoría).</p>
     <p><b>Pistas:</b> por turnos, cada uno escribe o dice en voz alta una pista sobre la palabra. Ni muy obvia (el impostor la pillaría) ni muy rara (sospecharán de ti). El impostor tiene que disimular.</p>
     <p><b>Debate y votación:</b> se habla y todos votan a la vez a quien creen que es el impostor. El más votado queda fuera. Si hay empate, no sale nadie.</p>
     <p><b>Gana el pueblo</b> si echa a todos los impostores. <b>Gana el impostor</b> si llegan a ser tantos impostores como civiles o si, al ser descubierto, adivina la palabra.</p>
+    <p><b>Con un solo móvil:</b> os pasáis el móvil para ver la palabra, las pistas se dicen en voz alta y la votación se hace a la de tres señalando; luego se marca en el móvil a quién echáis.</p>
     <p><b>Modo palabra parecida:</b> el impostor recibe una palabra distinta pero parecida y ni siquiera sabe que es el impostor.</p></div></details>`;
+}
+function localCardHTML() {
+  const sv = ls.get("imp.local"), going = sv && sv.phase && !["setup", "end"].includes(sv.phase);
+  return `<div class="card"><h2>Un solo móvil</h2><p class="muted small">Sin conexión ni códigos: apuntáis los nombres y os vais pasando el móvil para ver cada uno su palabra en secreto.</p>
+    <button class="btn yel wide" data-on="click:local">${going ? "Seguir la partida en este móvil" : "Jugar con un móvil"}</button></div>`;
 }
 function renderHome() {
   view(`
   <div class="hero">${MASK_SVG}<div class="logo"><small>EL</small>IMPOSTOR</div>
     <p class="muted">Todos sabéis la palabra secreta… menos uno. Descubridlo antes de que se salga con la suya.</p></div>
   <label class="lbl" for="nm">Tu nombre<input id="nm" data-keep class="text" maxlength="16" autocomplete="nickname" value="${esc(S.name)}" placeholder="Tu nombre"></label>
-  <div class="card"><h2>Nueva partida</h2><button class="btn red wide" data-on="click:create"${S.busy ? " disabled" : ""}>Crear partida</button></div>
+  <div class="card"><h2>Nueva partida</h2><p class="muted small">Cada uno con su móvil: creas la partida y los demás entran con el código.</p><button class="btn red wide" data-on="click:create"${S.busy ? " disabled" : ""}>Crear partida</button></div>
   <div class="card"><h2>Unirse</h2>
     <div class="row"><input id="jc" data-keep class="text code" maxlength="4" autocomplete="off" placeholder="ABCD" value="${esc(S.prefill || "")}" aria-label="Código de la partida" data-on="keydown:joinKey"><button class="btn" data-on="click:join"${S.busy ? " disabled" : ""}>Entrar</button></div>
     ${S.rejoin ? `<button class="btn ghost" data-on="click:rejoin">Volver a la partida ${esc(S.rejoin)}</button>` : ""}</div>
+  ${localCardHTML()}
   <p class="msg ${S.homeErr ? "err" : ""}" role="status">${esc(S.homeMsg)}</p>
   ${rulesHTML()}`);
 }
@@ -710,7 +718,223 @@ function renderEnd() {
   ${isHost() ? `<button class="btn red wide" data-on="click:again">Otra partida</button>` : `<p class="muted center">${esc(nameOf(g.host))} puede empezar otra.</p>`}`);
 }
 
-window.__imp = { S, drive, speaker, sameWord, bankPairs };
+/* ================= modo un solo móvil (pasar el móvil, sin conexión) ================= */
+const LKEY = "imp.local";
+let L = null;
+const lSave = () => ls.set(LKEY, L);
+const lName = i => (L.names[i] || "?");
+const lCol = i => PCOL[i % PCOL.length];
+const lav = i => `<span class="av" style="--c:${lCol(i)}">${esc(lName(i).charAt(0).toUpperCase() || "?")}</span>`;
+function lOpen() {
+  const prev = ls.get(LKEY);
+  L = prev && prev.names ? prev : { names: (ls.get("imp.localNames") || []).slice(0, MAX_PLAYERS), cfg: { ...DEF_CFG, ...(ls.get("imp.cfg") || {}) }, scores: {}, used: [], phase: "setup" };
+  if (!L.names.length) L.names = S.name ? [S.name] : [];
+  L.menu = false; lSave(); render();
+}
+function lClose() { L = null; render(); }
+function lAlive() { return L.order.filter(i => L.alive.includes(i)); }
+function lRotation() { const al = lAlive(), off = (L.round - 1) % al.length; return al.slice(off).concat(al.slice(0, off)); }
+async function lStart() {
+  const n = L.names.length;
+  if (n < 3) { toast("Hacen falta al menos 3 jugadores."); return; }
+  ls.set("imp.localNames", L.names); ls.set("imp.cfg", L.cfg);
+  S.busy = true; render();
+  const cfg = { ...DEF_CFG, ...L.cfg }, nImp = Math.max(1, Math.min(cfg.imp, Math.floor((n - 1) / 2)));
+  const pair = await choosePair(cfg, L.used || []);
+  S.busy = false;
+  const ids = L.names.map((_, i) => i);
+  Object.assign(L, {
+    pair, nImp, imps: shuffle(ids).slice(0, nImp), order: shuffle(ids), alive: [...ids], round: 1,
+    phase: "pass", ri: 0, show: false, sp: null, turn: 0, ci: 0, until: null, out: null, guess: null, win: null, how: null,
+    used: [...(L.used || []), pair.w].slice(-120)
+  });
+  lSave(); render();
+}
+function lSecret(i) {
+  const imp = L.imps.includes(i), c = L.cfg;
+  if (!imp) return { word: L.pair.w, cat: L.pair.cat, imp: false };
+  return c.similar ? { word: L.pair.s, cat: L.pair.cat, imp: false } : { word: null, cat: c.hint ? L.pair.cat : null, imp: true };
+}
+function lToClues() { L.phase = "clues"; L.sp = lRotation(); L.turn = 0; L.ci = 0; L.until = null; }
+function lNextClue() {
+  L.turn++;
+  if (L.turn >= L.sp.length) { L.turn = 0; L.ci++; if (L.ci >= L.cfg.rounds) { if (L.cfg.talk) { L.phase = "talk"; L.until = sNow() + L.cfg.talk * 1000; } else L.phase = "vote"; } }
+}
+function lFinish(win, how) {
+  L.phase = "end"; L.win = win; L.how = how; L.until = null;
+  L.order.forEach(i => { const imp = L.imps.includes(i), nm = lName(i); if ((win === "imp") === imp) L.scores[nm] = (L.scores[nm] || 0) + (imp ? 2 : 1); });
+}
+function lCheckWin() {
+  const ia = L.alive.filter(i => L.imps.includes(i)).length, ca = L.alive.length - ia;
+  if (!ia) { lFinish("civ", "caught"); return true; }
+  if (ia >= ca) { lFinish("imp", "parity"); return true; }
+  return false;
+}
+function lAfterResult() { if (!lCheckWin()) { L.round++; L.out = null; L.guess = null; lToClues(); } }
+
+function lPlayersHTML(opts = {}) {
+  return `<ul class="plist">${L.order.map(i => `<li class="${L.alive.includes(i) ? "" : "out"} ${opts.turn === i ? "turn" : ""}">${lav(i)}<span class="n">${esc(lName(i))}</span></li>`).join("")}</ul>`;
+}
+function lTop() {
+  return `<div class="top"><button class="btn ghost sm" data-on="click:lExit">Salir</button><span class="sp"></span>
+    <span class="chip">UN MÓVIL${L.round ? " · RONDA " + L.round : ""}</span>${L.phase !== "setup" && L.phase !== "end" ? `<button class="btn ghost sm" data-on="click:lMenu" aria-expanded="${!!L.menu}">⋯</button>` : ""}</div>
+    ${L.menu ? `<div class="card menu"><button class="btn ghost sm" data-on="click:lAbort">Terminar y volver a los ajustes</button></div>` : ""}`;
+}
+function lScoresHTML() {
+  const ids = Object.keys(L.scores || {}).filter(n => L.scores[n] > 0).sort((a, b) => L.scores[b] - L.scores[a]);
+  if (!ids.length) return "";
+  return `<div class="card"><h2>Marcador</h2><ul class="scores">${ids.map(n => { const i = L.names.indexOf(n); return `<li>${i >= 0 ? lav(i) : ""}<span>${esc(n)}</span><span class="p">${L.scores[n]}</span></li>`; }).join("")}</ul>
+    <p class="muted small">Civiles que ganan: +1. Impostores que ganan: +2.</p></div>`;
+}
+function lSetupHTML() {
+  const cfg = { ...DEF_CFG, ...L.cfg }, n = L.names.length, maxImp = Math.max(1, Math.floor((Math.max(n, 3) - 1) / 2));
+  return `${lTop()}
+  <div class="card"><h2>Jugadores (${n})</h2>
+    <p class="muted small">Apuntad a todos. Luego os pasáis el móvil para que cada uno vea su palabra en secreto.</p>
+    <ul class="plist">${L.names.map((nm, i) => `<li>${lav(i)}<span class="n">${esc(nm)}</span><button class="btn ghost sm" style="min-height:32px;padding:0 10px" data-on="click:lDel:${i}" aria-label="Quitar a ${esc(nm)}">✕</button></li>`).join("")}</ul>
+    ${n < MAX_PLAYERS ? `<div class="row"><input id="lnm" data-keep class="text" maxlength="16" autocomplete="off" placeholder="Nombre del jugador" data-on="keydown:lAddKey"><button class="btn" data-on="click:lAdd">Añadir</button></div>` : ""}</div>
+  <div class="card cfg"><h2>Ajustes</h2>
+    <label class="lbl">Categoría</label>
+    <div class="cats"><button type="button" aria-pressed="${cfg.cat === "mix"}" data-on="click:lCfg:cat=mix">🎲 Todas</button>${Object.entries(BANK).map(([k, c]) => `<button type="button" aria-pressed="${cfg.cat === k}" data-on="click:lCfg:cat=${k}">${c.e} ${esc(c.n)}</button>`).join("")}</div>
+    ${S.sample ? `<label class="toggle"><input type="checkbox" ${cfg.ai ? "checked" : ""} data-on="change:lTog:ai"> Palabras nuevas con IA (Gemini)</label>
+      ${cfg.ai ? `<label class="lbl" for="lth">Tema libre (opcional)<input id="lth" data-keep class="text" maxlength="60" placeholder="Ej. Harry Potter, los 90, Sevilla…" value="${esc(cfg.theme)}" data-on="change:lTheme"></label>` : ""}` : ""}
+    <label class="lbl">Impostores</label>${seg("lCfg", "imp=" + Math.min(cfg.imp, maxImp), [1, 2, 3].filter(x => x <= maxImp).map(x => ["imp=" + x, x]))}
+    <label class="lbl">Pistas por jugador antes de votar</label>${seg("lCfg", "rounds=" + cfg.rounds, [1, 2, 3].map(x => ["rounds=" + x, x]))}
+    <label class="lbl">Tiempo de debate</label>${seg("lCfg", "talk=" + cfg.talk, [[0, "Sin debate"], [60, "1 min"], [90, "1:30"], [180, "3 min"]].map(([v, l]) => ["talk=" + v, l]))}
+    <label class="toggle"><input type="checkbox" ${cfg.hint ? "checked" : ""} data-on="change:lTog:hint"> El impostor ve la categoría</label>
+    <label class="toggle"><input type="checkbox" ${cfg.similar ? "checked" : ""} data-on="change:lTog:similar"> Modo palabra parecida (el impostor no sabe que lo es)</label>
+    <label class="toggle"><input type="checkbox" ${cfg.guess ? "checked" : ""} data-on="change:lTog:guess"> Si pillan al impostor, puede adivinar la palabra para ganar</label>
+  </div>
+  <button class="btn red wide" data-on="click:lStart"${n < 3 || S.busy ? " disabled" : ""}>${S.busy ? "Repartiendo…" : n < 3 ? `Faltan jugadores (mínimo 3)` : "Repartir palabras"}</button>
+  ${lScoresHTML()}
+  ${rulesHTML()}`;
+}
+function lPassHTML() {
+  const i = L.order[L.ri], nm = esc(lName(i));
+  let box;
+  if (!L.show) box = `<div class="secret" data-on="click:lShow" role="button" tabindex="0" aria-label="Ver la palabra de ${nm}"><div class="cover">${MASK_SVG}<span class="lbl2">${nm}, toca para ver tu palabra</span><span class="muted small">Que no miren los demás</span></div></div>`;
+  else {
+    const s = lSecret(i);
+    box = s.imp ? `<div class="secret imp pop"><div><span class="lbl2">${nm}, eres</span><div class="word">EL IMPOSTOR</div><p style="margin-top:8px">${s.cat ? `Categoría: <b>${esc(s.cat)}</b>` : "No sabes ni la categoría. ¡Suerte!"}</p></div></div>`
+      : `<div class="secret pop"><div><span class="lbl2">${s.cat ? esc(s.cat) : "Tu palabra"}</span><div class="word">${esc(s.word)}</div></div></div>`;
+  }
+  const last = L.ri >= L.order.length - 1;
+  return `${lTop()}
+  <div class="card center"><p class="muted small">Jugador ${L.ri + 1} de ${L.order.length}</p><h2>Pásale el móvil a</h2><div class="big-code" style="font-size:40px;letter-spacing:.02em;color:${lCol(i)}">${nm}</div></div>
+  ${box}
+  ${L.show ? `<button class="btn yel wide" data-on="click:lNext">${last ? "Ocultar y empezar las pistas" : "Ocultar y pasar el móvil"}</button>` : `<p class="muted center small">Si no eres ${nm}, no toques: pásaselo.</p>`}`;
+}
+function lCluesHTML() {
+  const sp = L.sp[L.turn], turno = { quien: lName(sp), color: lCol(sp), tuyo: null, accion: "Di tu pista en voz alta", clave: "l" + L.round + "-" + L.ci + "-" + L.turn };
+  SalaTurno.marcar(turno);
+  return `${lTop()}${SalaTurno.html(turno)}
+  <div class="card phase"><h2>Ronda de pistas</h2>
+    <p class="muted">${L.cfg.rounds > 1 ? `Vuelta ${L.ci + 1} de ${L.cfg.rounds}. ` : ""}Por orden, cada uno dice <b>en voz alta</b> una pista sobre la palabra. Ni muy obvia ni muy rara.</p>
+    <button class="btn yel wide" data-on="click:lClue">${esc(lName(sp))} ya ha dicho su pista</button></div>
+  ${lPlayersHTML({ turn: sp })}
+  <details class="card"><summary>Se me ha olvidado la palabra</summary><p class="muted small">Pulsa tu nombre y mira sin que te vean.</p>
+    <div class="seg">${lAlive().map(i => `<button type="button" data-on="click:lPeek:${i}">${esc(lName(i))}</button>`).join("")}</div>
+    ${L.peek != null ? (() => { const s = lSecret(L.peek); return `<div class="secret pop" data-on="click:lPeek:-1" role="button" tabindex="0" style="min-height:120px"><div><span class="lbl2">${esc(lName(L.peek))}</span><div class="word">${s.imp ? "EL IMPOSTOR" : esc(s.word)}</div>${s.imp && s.cat ? `<p>Categoría: <b>${esc(s.cat)}</b></p>` : ""}<p class="small muted">Toca para ocultar</p></div></div>`; })() : ""}
+  </details>`;
+}
+function lTalkHTML() {
+  return `${lTop()}
+  <div class="card phase"><h2>Debate</h2><p class="muted">¿Quién se ha delatado con su pista? Hablad y acusad.</p>
+    <p class="timer">⏱ <span data-until="${L.until}"></span></p>
+    <button class="btn red wide" data-on="click:lToVote">Ir a votar</button></div>
+  ${lPlayersHTML()}`;
+}
+function lVoteHTML() {
+  return `${lTop()}
+  <div class="card phase"><h2>¿Quién es el impostor?</h2>
+    <p class="muted">A la de tres, todos señaláis a quien creéis que es el impostor. Marcad aquí al más votado.</p>
+    <div class="votes">${lAlive().map(i => `<button class="vbtn" data-on="click:lOut:${i}">${lav(i)}<span>${esc(lName(i))}</span></button>`).join("")}</div>
+    <button class="btn ghost wide" data-on="click:lOut:-1">Empate: no sale nadie</button></div>`;
+}
+function lGuessHTML() {
+  const i = L.out.u, nm = esc(lName(i));
+  return `${lTop()}
+  <div class="card verdict bad pop"><p class="muted">Habéis echado a ${nm}…</p><div class="big">¡Era impostor!</div>
+    <p>Última oportunidad: ${nm} puede adivinar la palabra para ganar igualmente. Que la escriba aquí.</p>
+    <input id="lgw" data-keep class="text" maxlength="40" autocomplete="off" placeholder="La palabra era…" data-on="keydown:lGuessKey">
+    <button class="btn red wide" data-on="click:lGuess">Adivinar</button>
+    <button class="btn ghost wide" data-on="click:lNoGuess">No sabe / se rinde</button></div>`;
+}
+function lResultHTML() {
+  let v;
+  if (!L.out) v = `<div class="verdict"><div class="big">Empate</div><p class="muted">Nadie sale esta ronda. Otra vuelta de pistas.</p></div>`;
+  else if (L.out.imp) v = `<div class="verdict bad"><div class="big">¡${esc(lName(L.out.u))} era impostor!</div>${L.guess ? `<p>${L.guess.w ? `Ha dicho «${esc(L.guess.w)}» y no era.` : "No ha adivinado la palabra."}</p>` : ""}<p class="muted">Pero aún queda alguno suelto…</p></div>`;
+  else v = `<div class="verdict good"><div class="big">${esc(lName(L.out.u))} era inocente</div><p class="muted">El impostor sigue entre vosotros.</p></div>`;
+  return `${lTop()}<div class="card pop">${v}<button class="btn yel wide" data-on="click:lCont">Seguir</button></div>${lPlayersHTML()}`;
+}
+function lEndHTML() {
+  const impWin = L.win === "imp", p = L.pair;
+  const why = L.how === "guess" ? `${esc(lName(L.out.u))} ha adivinado la palabra.` : L.how === "parity" ? "Ya son tantos impostores como civiles." : "Habéis echado a todos los impostores.";
+  return `${lTop()}
+  <div class="card verdict ${impWin ? "bad" : "good"} pop"><div class="big">${impWin ? (L.imps.length > 1 ? "Ganan los impostores" : "Gana el impostor") : "Gana el pueblo"}</div><p>${why}</p></div>
+  <div class="card"><h2>La palabra era</h2><div class="secret" style="min-height:120px;cursor:default"><div><span class="lbl2">${esc(p.cat || "")}</span><div class="word">${esc(p.w)}</div>
+    ${L.cfg.similar ? `<p class="muted small" style="margin-top:6px">El impostor tenía: <b>${esc(p.s)}</b></p>` : ""}</div></div>
+    <p><b>${L.imps.length > 1 ? "Impostores" : "Impostor"}:</b> ${L.imps.map(i => esc(lName(i))).join(", ")}</p>
+    ${L.guess && L.guess.w && !L.guess.ok ? `<p class="muted small">Intento del impostor: «${esc(L.guess.w)}».</p>` : ""}
+    ${L.how === "caught" && L.guess && L.guess.w ? `<button class="btn ghost sm" data-on="click:lOverride">Dar por buena su respuesta</button>` : ""}</div>
+  ${lScoresHTML()}
+  <button class="btn red wide" data-on="click:lStart">Otra partida con los mismos</button>
+  <button class="btn ghost wide" data-on="click:lSetup">Cambiar jugadores o ajustes</button>`;
+}
+function renderLocal() {
+  if (L.phase !== "clues") SalaTurno.limpiar();
+  const f = { setup: lSetupHTML, pass: lPassHTML, clues: lCluesHTML, talk: lTalkHTML, vote: lVoteHTML, guess: lGuessHTML, result: lResultHTML, end: lEndHTML }[L.phase] || lSetupHTML;
+  view(f());
+}
+const lDo = fn => (...a) => { fn(...a); lSave(); render(); };
+H.local = lOpen;
+H.lExit = () => { if (L.phase === "setup" || L.phase === "end" || confirm("¿Salir? La partida queda guardada en este móvil.")) lClose(); };
+H.lMenu = () => { L.menu = !L.menu; render(); };
+H.lAbort = lDo(() => { if (confirm("¿Terminar la partida?")) { L.phase = "setup"; L.round = 0; L.menu = false; } });
+H.lSetup = lDo(() => { L.phase = "setup"; L.round = 0; });
+H.lAdd = lDo(() => {
+  const el = document.getElementById("lnm"), v = (el && el.value || "").trim().slice(0, 16);
+  if (!v) return;
+  if (L.names.some(n => norm(n) === norm(v))) { toast("Ese nombre ya está."); return; }
+  if (L.names.length >= MAX_PLAYERS) return;
+  L.names.push(v); if (el) el.value = "";
+  setTimeout(() => { const e = document.getElementById("lnm"); if (e) e.focus(); });
+});
+H.lAddKey = (_, e) => { if (e.key === "Enter") H.lAdd(); };
+H.lDel = lDo(i => { L.names.splice(+i, 1); });
+H.lCfg = lDo(kv => { const [k, v] = kv.split("="); L.cfg = { ...L.cfg, [k]: k === "cat" ? v : +v }; });
+H.lTog = lDo((k, e) => { L.cfg = { ...L.cfg, [k]: e.target.checked }; });
+H.lTheme = lDo((_, e) => { L.cfg = { ...L.cfg, theme: e.target.value.slice(0, 60) }; });
+H.lStart = lStart;
+H.lShow = lDo(() => { L.show = true; });
+H.lNext = lDo(() => { L.show = false; L.ri++; if (L.ri >= L.order.length) lToClues(); });
+H.lClue = lDo(() => { L.peek = null; lNextClue(); });
+H.lPeek = lDo(i => { L.peek = +i < 0 || L.peek === +i ? null : +i; });
+H.lToVote = lDo(() => { L.phase = "vote"; L.until = null; });
+H.lOut = lDo(i => {
+  i = +i;
+  if (i < 0) { L.out = null; L.phase = "result"; return; }
+  if (!confirm(`¿Echáis a ${lName(i)}?`)) return;
+  const imp = L.imps.includes(i);
+  L.out = { u: i, imp }; L.alive = L.alive.filter(x => x !== i); L.guess = null;
+  L.phase = imp && L.cfg.guess ? "guess" : "result";
+});
+H.lGuess = lDo(() => {
+  const el = document.getElementById("lgw"), w = (el && el.value || "").trim().slice(0, 40);
+  if (!w) return;
+  const ok = sameWord(w, L.pair.w);
+  L.guess = { w, ok };
+  if (ok) lFinish("imp", "guess"); else L.phase = "result";
+});
+H.lGuessKey = (_, e) => { if (e.key === "Enter") H.lGuess(); };
+H.lNoGuess = lDo(() => { L.guess = { w: "", ok: false }; L.phase = "result"; });
+H.lCont = lDo(lAfterResult);
+H.lOverride = lDo(() => {
+  L.order.forEach(i => { const nm = lName(i); if (!L.imps.includes(i)) L.scores[nm] = Math.max(0, (L.scores[nm] || 0) - 1); else L.scores[nm] = (L.scores[nm] || 0) + 2; });
+  L.win = "imp"; L.how = "guess"; L.guess = { ...L.guess, ok: true };
+});
+
+window.__imp = { S, drive, speaker, sameWord, bankPairs, get L() { return L; } };
 boot();
 })();
 </script>
